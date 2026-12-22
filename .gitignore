@@ -1,0 +1,18 @@
+# Environment variables
+.env
+backend/.env
+frontend/.env
+
+# Python
+myenv/
+venv/
+__pycache__/
+*.pyc
+
+# React
+node_modules/
+dist/
+.vite/
+
+# IDE
+.vscode/
