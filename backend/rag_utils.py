@@ -22,6 +22,15 @@ def extract_video_id(url):
             return match.group(1)
     return None
 
+def format_timestamp(seconds : float)->str:
+    total_seconds = max(0,int(seconds))
+    minutes, secs = divmod(total_seconds,60)
+    hours, minutes = divmod(minutes,60)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
 def get_transcript(video_id):
     try:
         ytt_api = YouTubeTranscriptApi()
@@ -31,28 +40,66 @@ def get_transcript(video_id):
             transcript_list = ytt_api.list(video_id)   
             transcript_data = next(iter(transcript_list)).fetch() 
 
-        full_text = " ".join(item.text for item in transcript_data)
-        return re.sub(r"\s+", " ",full_text)
+        segments = []
+        for item in transcript_data:
+            cleanned = re.sub(r"\s+"," ",item.text).strip()
+            if cleanned :
+                segments.append({
+                    "text": cleanned,
+                    "start": float(getattr(item, "start", 0.0)),
+                })
+
+        return segments
     except Exception as e:
         print("Transcript Error:" ,e)
         return None
 
-def splite_text(text, chunk_size=150):
-    words=text.split()
-    return [
-        " ".join(words[i:i + chunk_size])
-        for i in range(0 , len(words), chunk_size)
-    ]
+def splite_segments(segments, max_words=150, overlap_words=30):
+    if not segments:
+        return[]
+    chunks =[]
+    current_words=[]
+    current_start = segments[0]["start"]
+    for seg in segments:
+        seg_words = seg["text"].split()
+        if not seg_words:
+            continue
+        if not current_words:
+            current_start = seg["start"]
 
-def create_embeddings(text_list):
-    response = client.embeddings.create(
+        for word in seg_words:
+            current_words.append(word)
+            if len(current_words)==max_words:
+                chunks.append({
+                    "text":" ".join(current_words),
+                    "start": current_start,
+                })
+                overlap = current_words[-overlap_words:]if overlap_words > 0 else []
+                current_start = seg["start"]
+
+        if current_words:
+            chunks.append({
+                "text":" ".join(current_words),
+                "start":current_words,
+            })
+    return chunks
+
+def create_embeddings(text_list, batch_size=64):
+    if not text_list:
+        return numpy.empty((0,0),dtype="float32")
+
+    all_embeddings = []
+    for i in range(0, len(text_list), batch_size):
+        batch = text_list[i:i + batch_size]
+
+        response = client.embeddings.create(
         model=EMBEDDING_MODEL,
-        input=text_list
+        input=batch,
     )
-    embeddings = [
-        item.embedding for item in response.data
-    ]
-    return numpy.array(embeddings).astype("float32")
+    all_embeddings.extend(item.embedding for item in response.data)
+    vectors = numpy.asarray(all_embeddings,dtype="float32")
+    return vectors
+
 
 def build_faiss_index(embeddings):
     index = faiss.IndexFlatL2(embeddings.shape[1])
