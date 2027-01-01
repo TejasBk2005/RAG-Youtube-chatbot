@@ -100,37 +100,78 @@ def create_embeddings(text_list, batch_size=64):
     vectors = numpy.asarray(all_embeddings,dtype="float32")
     return vectors
 
+def _normalize_vectors(vectors):
+    vectors = numpy.asarray(vectors, dtype="float32")
+    if vectors.size == 0:
+        return vectors
+    norms = numpy.linalg.norm(vectors, axis=1, keepdims=True)
+    norms = numpy.where(norms == 0, 1e-12, norms)
+    return vectors/norms
 
 def build_faiss_index(embeddings):
-    index = faiss.IndexFlatL2(embeddings.shape[1])
-    index.add(embeddings)
+    vectors = numpy.asarray(embeddings, dtype="float32")
+    if vectors.ndim !=2 or vectors.shape[0]==0:
+        return None
+    normalized = _normalize_vectors(vectors)
+    index = faiss.IndexFlatIP(normalized.shape[1])
+    index.add(normalized)
     return  index
 
-def retreive_chunks(index, query_embedding, k=3):
-    distances, indices = index.search(
-        numpy.array([query_embedding]).astype("float32"),k
-    )
-    return indices[0]
+def retreive_chunks(index, query_embedding, k=5, min_score=0.25):
+    if index is None or index.ntotal == 0:
+        return[]
+    query = numpy.asarray(query_embedding, dtype="float32").reshape(1,-1)
+    query = _normalize_vectors(query)
 
-def ask_llm(context, question):
-    if not context.strip():
-        return "Sorry , I couldn't find relavant information in the video transcript"
-    context = context[:6000]
+    top_k = min(k, index.ntotal)
+    score , indices = index.search(query , top_k)
+    results = []
+    for idx ,score in zip(indices[0], score[0]):
+        if idx != -1 and float(score) >= min_score:
+            results.append((int(idx), float(score)))
+    return results
 
-    prompt = f""" Yor are an AI assistant answering question about a Youtube video.
-    The transcript may be in any language (Kannada, Hindi , English ,etc).
-    Always answer in english using the provided context.
+def build_context_with_citations(chunks, retrieved_results, max_chars=8000):
+    blocks = []
+    total_chars = 0
+    for idx, score in retrieved_results:
+        if idx < 0 or idx >= len(chunks):
+            continue
+        chunk = chunks[idx]
+        stamp = format_timestamp(chunk.get("start", 0.0))
+        entry = f"[{stamp}] (score={score:.2f}){chunk['text']}"
+        if total_chars + len(entry) > max_chars and blocks:
+            break
+        blocks.append(entry)
+        total_chars += len(entry)+2
+        return "\n\n".join(blocks)
+
     
-    Transcript Context: {context}
-    Question: {question}
+def ask_llm(context: str, question: str)-> str:
+    if not context or not context.strip():
+        return "Sorry , I couldn't find relavant information in the video transcript"
+   
 
-    Answer clearly in English: """
+    system_prompt = (
+        "You are a grounded Youtube video assistant."
+        "Answer ONLY using the provided timestamp transcript context."
+        "Always response in clear English, even if transcript is in Kannada , Hindi, or another language."
+        "Cite timestamps like [04:12] for claims. If the context does not contain the answer, say so plainly."
+    )
+    
+    user_prompt = (
+        f"Transcript Context:\n{context}\n\n"
+        f"Question: {question}\n\n"
+        "Answer."
+    )
 
     response = client.chat.completions.create(
         model=LLM_MODEL,
+        temperature=0.2,
         messages=[
-            {"role":"system", "content":"You answer question about youtube videos."},
-            {"role":"user" , "content": prompt}
-        ]
+            {"role":"system", "content": system_prompt},
+            {"role":"user" , "content": user_prompt},
+        ],
     )
-    return response.choices[0].message.content
+    content = response.choices[0].message.content
+    return content.strip() if content else "No response genarated."

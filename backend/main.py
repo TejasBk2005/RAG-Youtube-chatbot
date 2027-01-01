@@ -27,7 +27,7 @@ def process_video(url : str):
     if text is None:
         return {"Error":"Transcript not avilable for this video."}
 
-    chunks = splite_text(text)
+    chunks = splite_segments(text)
     embeddings = create_embeddings(chunks)
     index = build_faiss_index(embeddings)
 
